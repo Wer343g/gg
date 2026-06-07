@@ -1,0 +1,581 @@
+Перед началом: виртуальная машина с Альт Линукс 10, войти как root (su -)
+
+================================================================================
+ЧАСТЬ 1. НАСТРОЙКА СЕРВЕРА (LINUX) - МОДУЛЬ 1
+================================================================================
+
+# 1.1 Обновление пакетов
+apt-get update
+
+# 1.2 Установка MySQL-сервера (именно mysql-server, не mariadb)
+apt-get install -y mysql-server
+
+# 1.3 (Опционально) Установка MySQL Workbench на сервер (не обязательно, но можно)
+apt-get install -y mysql-workbench-community
+
+# 1.4 Включение и запуск сервера
+systemctl enable --now mysqld
+systemctl status mysqld.service   # проверить, что active
+
+# 1.5 Разрешаем удалённые подключения (отключаем skip-networking)
+sed -i "s/skip-networking/#skip-networking/g" /etc/my.cnf.d/server.cnf
+
+# 1.6 Проверяем, какие порты слушает (должен быть 0.0.0.0:3306)
+ss -tlpn
+
+# 1.7 Вход в MySQL как root (первый раз без пароля)
+mysql -u root
+
+# --- Внутри MySQL ---
+# Меняем пароль root
+ALTER USER 'root'@'localhost' IDENTIFIED BY 'root';
+FLUSH PRIVILEGES;
+EXIT;
+# -------------------
+
+# 1.8 Перезапускаем MySQL
+systemctl restart mysqld
+
+# 1.9 Теперь заходим с паролем
+mysql -u root -p   # пароль root
+
+# --- Внутри MySQL ---
+# Даём права root на удалённый доступ (на все хосты)
+GRANT ALL PRIVILEGES ON *.* TO 'root'@'%' IDENTIFIED BY 'root' WITH GRANT OPTION;
+# (Если ошибка, то сначала UPDATE mysql.user SET host='%' WHERE user='root';)
+UPDATE mysql.user SET host='%' WHERE user='root';
+FLUSH PRIVILEGES;
+
+# Проверяем, что host изменился
+SELECT user, host FROM mysql.user;
+
+# Создаём специального пользователя 'sa' (как в задании) – номер места 19 заменить на свой
+CREATE USER 'sa'@'%' IDENTIFIED BY 'De_19';
+# Для совместимости с Workbench используем mysql_native_password
+ALTER USER 'sa'@'%' IDENTIFIED WITH mysql_native_password BY 'De_19';
+FLUSH PRIVILEGES;
+
+# Проверяем плагин
+SELECT user, host, plugin FROM mysql.user;
+
+EXIT;
+# -------------------
+
+# 1.10 Меняем имя сервера (хоста) в ОС
+hostnamectl set-hostname Server_19   # замените 19 на номер вашего места
+
+# 1.11 Проверяем, что MySQL видит новое имя сервера (заходим в MySQL и выполняем)
+mysql -u root -p
+SHOW VARIABLES LIKE 'hostname';
+EXIT;
+
+# 1.12 Отключаем брандмауэр (если включён, чтобы не блокировал порт 3306)
+systemctl stop firewalld   # или iptables -F
+
+# 1.13 Узнаём IP-адрес сервера (понадобится для подключения из Workbench)
+ip a   # запомните inet-адрес, например 192.168.1.100
+
+================================================================================
+ЧАСТЬ 2. ПОДКЛЮЧЕНИЕ ИЗ MYSQL WORKBENCH (на вашем основном ПК)
+================================================================================
+
+1. Установите MySQL Workbench на свой компьютер (Windows/Linux).
+2. Запустите Workbench, нажмите "+" рядом с "MySQL Connections".
+3. Заполните поля:
+   - Connection Name: Экзамен
+   - Hostname: IP-адрес сервера (из ip a)
+   - Port: 3306
+   - Username: sa
+   - Password: De_19 (ваш номер)
+4. Нажмите "Test Connection". Должно быть успешно.
+5. Сохраните соединение.
+
+================================================================================
+ЧАСТЬ 3. ВЫПОЛНЕНИЕ ЗАДАНИЙ (SQL) В WORKBENCH
+================================================================================
+
+Внимание: Все следующие скрипты выполняются в среде MySQL Workbench после подключения к серверу.
+
+-------------------------------------------------------------------------------
+МОДУЛЬ 1 (продолжение): Автоматическое создание 10 пользователей, 10 БД и таблицы Users
+-------------------------------------------------------------------------------
+
+USE BD;   -- если BD уже создана, иначе сначала создадим
+
+-- Создаём базу данных BD, если её нет
+CREATE DATABASE IF NOT EXISTS BD;
+USE BD;
+
+-- Создаём таблицу Users (если её нет)
+CREATE TABLE IF NOT EXISTS Users (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    username VARCHAR(50) NOT NULL,
+    password_hash VARCHAR(255) NOT NULL
+);
+
+-- Скрипт для автоматического создания 10 пользователей MySQL, 10 БД и прав
+-- Выполняется в цикле (хранимая процедура или直接用 WHILE)
+DELIMITER $$
+DROP PROCEDURE IF EXISTS create_users_dbs$$
+CREATE PROCEDURE create_users_dbs()
+BEGIN
+    DECLARE i INT DEFAULT 1;
+    DECLARE username VARCHAR(50);
+    DECLARE pwd VARCHAR(5);
+    DECLARE dbname VARCHAR(10);
+    DECLARE sql_stmt TEXT;
+    
+    WHILE i <= 10 DO
+        SET username = CONCAT('user', i);
+        SET pwd = SUBSTRING(MD5(RAND()), 1, 5);
+        SET dbname = CONCAT('BD', i);
+        
+        SET sql_stmt = CONCAT('CREATE USER IF NOT EXISTS ''', username, '''@''%'' IDENTIFIED BY ''', pwd, '''');
+        PREPARE stmt FROM sql_stmt; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+        
+        SET sql_stmt = CONCAT('CREATE DATABASE IF NOT EXISTS ', dbname);
+        PREPARE stmt FROM sql_stmt; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+        
+        SET sql_stmt = CONCAT('GRANT ALL PRIVILEGES ON ', dbname, '.* TO ''', username, '''@''%''');
+        PREPARE stmt FROM sql_stmt; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+        
+        -- Сохраняем логин и пароль в таблицу Users (пока в открытом виде)
+        INSERT INTO Users (username, password_hash) VALUES (username, pwd);
+        
+        SET i = i + 1;
+    END WHILE;
+    FLUSH PRIVILEGES;
+END$$
+DELIMITER ;
+
+-- Запускаем процедуру
+CALL create_users_dbs();
+
+-- Проверяем, что таблица Users заполнена
+SELECT * FROM Users;
+
+-------------------------------------------------------------------------------
+МОДУЛЬ 2: Шифрование паролей (AES)
+-------------------------------------------------------------------------------
+
+-- Устанавливаем ключ шифрования (должен быть одинаков при шифровании и расшифровке)
+SET @key_str = SHA2('MySecretKey2026', 512);
+
+-- Шифруем все пароли в таблице Users (сохраняем в шестнадцатеричном виде)
+UPDATE Users SET password_hash = HEX(AES_ENCRYPT(password_hash, @key_str));
+
+-- Проверка расшифровки (для отладки)
+SELECT id, username, CAST(AES_DECRYPT(UNHEX(password_hash), @key_str) AS CHAR) AS decrypted_password
+FROM Users;
+
+-------------------------------------------------------------------------------
+МОДУЛЬ 3: Резервное копирование и восстановление базы данных BD
+-------------------------------------------------------------------------------
+
+-- Команды выполняются в терминале Linux (не в Workbench)
+-- Замените 19 на номер вашего места
+
+# Создание резервной копии
+mysqldump -u sa -pDe_19 BD > /tmp/BD_backup_19.sql
+
+# Восстановление из резервной копии (если потребуется)
+mysql -u sa -pDe_19 BD < /tmp/BD_backup_19.sql
+
+
+CREATE DATABASE kombinat;
+USE kombinat;
+
+-- Заказчики
+CREATE TABLE Customers (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(200) NOT NULL,
+    inn VARCHAR(12),
+    address VARCHAR(255)
+);
+
+-- Продукция
+CREATE TABLE Products (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    code VARCHAR(50) UNIQUE NOT NULL,
+    name VARCHAR(200) NOT NULL,
+    unit VARCHAR(10) NOT NULL,
+    price DECIMAL(12,2) NOT NULL
+);
+
+-- Материалы
+CREATE TABLE Materials (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    code VARCHAR(50) UNIQUE NOT NULL,
+    name VARCHAR(200) NOT NULL,
+    unit VARCHAR(10) NOT NULL,
+    price DECIMAL(12,2) NOT NULL
+);
+
+-- Спецификации
+CREATE TABLE Specifications (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    product_id INT NOT NULL,
+    material_id INT NOT NULL,
+    quantity DECIMAL(12,4) NOT NULL,
+    unit VARCHAR(10) NOT NULL,
+    FOREIGN KEY (product_id) REFERENCES Products(id) ON DELETE CASCADE,
+    FOREIGN KEY (material_id) REFERENCES Materials(id) ON DELETE RESTRICT,
+    UNIQUE KEY unique_spec (product_id, material_id)
+);
+
+-- Заказы покупателей
+CREATE TABLE CustomerOrders (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    number VARCHAR(50) NOT NULL UNIQUE,
+    order_date DATE NOT NULL,
+    customer_id INT NOT NULL,
+    total_sum DECIMAL(12,2) NOT NULL DEFAULT 0,
+    FOREIGN KEY (customer_id) REFERENCES Customers(id) ON DELETE RESTRICT
+);
+
+-- Позиции заказа
+CREATE TABLE OrderItems (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    order_id INT NOT NULL,
+    product_id INT NOT NULL,
+    quantity DECIMAL(12,3) NOT NULL,
+    unit VARCHAR(10) NOT NULL,
+    FOREIGN KEY (order_id) REFERENCES CustomerOrders(id) ON DELETE CASCADE,
+    FOREIGN KEY (product_id) REFERENCES Products(id) ON DELETE RESTRICT
+);
+
+-- Заказчики
+INSERT INTO Customers (name, inn, address) VALUES
+('ООО "Ассоль"', '123456789012', 'г. Калуга, ул. Ленина, 15'),
+('ООО "Кинотеатр Квант"', '987654321098', 'г. Железноводск, ул. Кирова, 10'),
+('ООО "Поставка"', '555666777888', 'г. Пятигорск, ул. Гагарина, 5');
+
+-- Продукция
+INSERT INTO Products (code, name, unit, price) VALUES
+('КФ-001', 'Кефир 2,5% 900г.', 'шт', 80.00),
+('КФ-002', 'Кефир 3,2% 900г.', 'шт', 82.00),
+('МЛ-001', 'Молоко 2,5% 900г.', 'шт', 79.00),
+('СМ-001', 'Сметана классическая 15% 540г.', 'шт', 89.00),
+('СМ-002', 'Сметана классическая 20% 540г.', 'шт', 92.00);
+
+-- Материалы
+INSERT INTO Materials (code, name, unit, price) VALUES
+('НФ-0000004', 'Молоко нормализованное', 'кг', 34.00),
+('НФ-0000005', 'Закваска сметанная', 'кг', 45.00),
+('НФ-0000006', 'Упаковка 540г', 'шт', 5.00);
+
+-- Спецификации (нормы расхода)
+INSERT INTO Specifications (product_id, material_id, quantity, unit) VALUES
+(4, 1, 0.540, 'кг'),   -- Сметана -> Молоко
+(4, 2, 0.050, 'кг'),   -- Сметана -> Закваска
+(4, 3, 1.000, 'шт');   -- Сметана -> Упаковка
+
+-- Заказы
+INSERT INTO CustomerOrders (number, order_date, customer_id, total_sum) VALUES
+('№2', '2025-06-06', 1, 0),
+('№3', '2025-06-10', 2, 0),
+('№4', '2025-06-12', 3, 0);
+
+-- Позиции заказов (сумма рассчитается триггером)
+INSERT INTO OrderItems (order_id, product_id, quantity, unit) VALUES
+(1, 4, 10, 'шт'),   -- 10 сметаны
+(2, 4, 5, 'шт'),    -- 5 сметаны
+(3, 4, 20, 'шт');   -- 20 сметаны
+
+
+DELIMITER $$
+
+CREATE FUNCTION get_product_cost(p_product_id INT)
+RETURNS DECIMAL(12,2)
+DETERMINISTIC
+READS SQL DATA
+BEGIN
+    DECLARE v_cost DECIMAL(12,2);
+    
+    SELECT IFNULL(SUM(s.quantity * m.price), 0) INTO v_cost
+    FROM Specifications s
+    INNER JOIN Materials m ON s.material_id = m.id
+    WHERE s.product_id = p_product_id;
+    
+    RETURN v_cost;
+END$$
+
+DELIMITER ;
+
+-- При добавлении позиции
+DELIMITER $$
+
+CREATE TRIGGER after_order_item_insert
+AFTER INSERT ON OrderItems
+FOR EACH ROW
+BEGIN
+    DECLARE v_cost DECIMAL(12,2);
+    DECLARE v_total DECIMAL(12,2);
+    
+    SET v_cost = get_product_cost(NEW.product_id);
+    SET v_total = v_cost * NEW.quantity;
+    
+    UPDATE CustomerOrders 
+    SET total_sum = total_sum + v_total
+    WHERE id = NEW.order_id;
+END$$
+
+DELIMITER ;
+
+INSERT INTO CustomerOrders (number, order_date, customer_id, total_sum) 
+VALUES ('TEST001', CURDATE(), 1, 0);
+
+--Добавляем позицию (триггер сработает)
+INSERT INTO OrderItems (order_id, product_id, quantity, unit) 
+VALUES (LAST_INSERT_ID(), 4, 10, 'шт');
+
+CREATE PROCEDURE GetOrderStatistics(
+    IN p_start_date DATE,
+    IN p_end_date DATE,
+    IN p_customer_id INT
+)
+BEGIN
+    SELECT 
+        c.name AS customer_name,
+        COUNT(DISTINCT co.id) AS total_orders,
+        IFNULL(SUM(oi.quantity), 0) AS total_products,
+        IFNULL(SUM(co.total_sum), 0) AS total_sum
+    FROM Customers c
+    LEFT JOIN CustomerOrders co ON c.id = co.customer_id 
+        AND co.order_date BETWEEN p_start_date AND p_end_date
+    LEFT JOIN OrderItems oi ON co.id = oi.order_id
+    WHERE (p_customer_id IS NULL OR p_customer_id = 0 OR c.id = p_customer_id)
+    GROUP BY c.id, c.name
+    ORDER BY total_sum DESC;
+END$$
+
+DELIMITER ;
+
+-- ============================================
+-- Архивация за май 2025 года
+-- ============================================
+
+-- 1. Создаём архивную таблицу
+CREATE TABLE Order_may_2025 LIKE CustomerOrders;
+
+-- 2. Копируем данные за май 2025
+INSERT INTO Order_may_2025
+SELECT * FROM CustomerOrders
+WHERE order_date BETWEEN '2025-05-01' AND '2025-05-31';
+
+-- 3. Удаляем из исходной таблицы
+DELETE FROM CustomerOrders
+WHERE order_date BETWEEN '2025-05-01' AND '2025-05-31';
+
+-- 4. Проверяем результат
+SELECT 'Order_may_2025' AS table_name, COUNT(*) AS rows_count FROM Order_may_2025
+UNION ALL
+SELECT 'CustomerOrders (original)', COUNT(*) FROM CustomerOrders;
+
+import sys
+import pymysql
+from PyQt6.QtWidgets import *
+from PyQt6.QtGui import QColor
+
+
+class MainWindow(QMainWindow):
+    def init(self):
+        super().init()
+
+        # Подключение к БД
+        self.conn = pymysql.connect(
+            host='localhost',
+            user='root',
+            password='',
+            database='kombinat',
+            cursorclass=pymysql.cursors.DictCursor
+        )
+
+        self.order_asc = True
+        self.search_text = ""
+
+        self.setWindowTitle("Заказы - Полесье")
+        self.setMinimumSize(800, 400)
+
+        # Центральный виджет
+        widget = QWidget()
+        self.setCentralWidget(widget)
+        layout = QVBoxLayout(widget)
+
+        # ========== Панель фильтрации ==========
+        panel = QHBoxLayout()
+
+        self.customer_cb = QComboBox()
+        self.customer_cb.addItem("Все", None)
+        panel.addWidget(QLabel("Клиент:"))
+        panel.addWidget(self.customer_cb)
+
+        self.sort_cb = QComboBox()
+        self.sort_cb.addItems(["Дата", "Сумма", "Клиент"])
+        panel.addWidget(QLabel("Сортировка:"))
+        panel.addWidget(self.sort_cb)
+
+        self.order_btn = QPushButton("↑↓")
+        self.filter_btn = QPushButton("Фильтр")
+        self.clear_btn = QPushButton("Сброс")
+
+        panel.addWidget(self.order_btn)
+        panel.addWidget(self.filter_btn)
+        panel.addWidget(self.clear_btn)
+
+        # ========== Панель поиска ==========
+        search_layout = QHBoxLayout()
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Поиск...")
+        self.search_btn = QPushButton("Найти")
+        search_layout.addWidget(self.search_edit)
+        search_layout.addWidget(self.search_btn)
+
+        # ========== Таблица ==========
+        self.table = QTableWidget()
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(["Клиент", "Город", "Телефон", "Дата", "Сумма"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+
+        # ========== Итоги ==========
+        self.total_label = QLabel("Заказов: 0 | Сумма: 0 руб.")
+
+        # ========== Сборка ==========
+        layout.addLayout(panel)
+        layout.addLayout(search_layout)
+        layout.addWidget(self.table)
+        layout.addWidget(self.total_label)
+
+        # ========== Подключение кнопок ==========
+        self.filter_btn.clicked.connect(self.load_orders)
+        self.clear_btn.clicked.connect(self.clear_filter)
+        self.order_btn.clicked.connect(self.toggle_order)
+        self.search_btn.clicked.connect(self.search)
+
+        # ========== Загрузка данных ==========
+        self.load_customers()
+        self.load_orders()
+
+def load_customers(self):
+        """Загрузка списка заказчиков"""
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT id, name FROM Customers")
+            for row in cur.fetchall():
+                self.customer_cb.addItem(row['name'], row['id'])
+
+    def load_orders(self):
+        """Загрузка и отображение заказов"""
+        cust_id = self.customer_cb.currentData()
+
+        # Маппинг полей сортировки
+        sort_map = ["order_date", "total_sum", "client_name"]
+        sort_field = sort_map[self.sort_cb.currentIndex()]
+        sort_order = "ASC" if self.order_asc else "DESC"
+
+        # Формируем запрос
+        sql = """
+            SELECT 
+                c.name AS client_name,
+                c.address AS city,
+                c.inn AS phone,
+                co.order_date,
+                co.total_sum,
+                c.id AS customer_id
+            FROM CustomerOrders co
+            JOIN Customers c ON co.customer_id = c.id
+        """
+
+        if cust_id:
+            sql += f" WHERE c.id = {cust_id}"
+
+        sql += f" ORDER BY {sort_field} {sort_order}"
+
+        with self.conn.cursor() as cur:
+            cur.execute(sql)
+            orders = cur.fetchall()
+
+# Заполняем таблицу
+        self.table.setRowCount(len(orders))
+        total_sum = 0
+
+        for i, row in enumerate(orders):
+            date = row['order_date'].strftime("%d.%m.%Y") if row['order_date'] else ""
+            total_sum += float(row['total_sum'] or 0)
+
+            row_data = [
+                row['client_name'],
+                row['city'] or "",
+                row['phone'] or "",
+                date,
+                f"{row['total_sum']:.2f}"
+            ]
+
+            for j, val in enumerate(row_data):
+                item = QTableWidgetItem(str(val))
+
+                # Подсветка поиска
+                if self.search_text and self.search_text.lower() in str(val).lower():
+                    item.setBackground(QColor(255, 255, 150))
+
+                self.table.setItem(i, j, item)
+
+        self.total_label.setText(f"📊 Заказов: {len(orders)} | Сумма: {total_sum:,.2f} руб.")
+
+    def clear_filter(self):
+        """Сброс всех фильтров"""
+        self.customer_cb.setCurrentIndex(0)
+        self.search_edit.clear()
+        self.search_text = ""
+        self.load_orders()
+
+    def toggle_order(self):
+        """Переключение порядка сортировки"""
+        self.order_asc = not self.order_asc
+        self.load_orders()
+
+    def search(self):
+        """Поиск с подсветкой"""
+        self.search_text = self.search_edit.text()
+
+        if not self.search_text:
+            QMessageBox.information(self, "Поиск", "Введите текст для поиска")
+            return
+
+        self.load_orders()
+
+        # Проверяем, найдены ли совпадения
+        found = False
+        for row in range(self.table.rowCount()):
+            for col in range(self.table.columnCount()):
+                item = self.table.item(row, col)
+                if item and self.search_text.lower() in item.text().lower():
+                    found = True
+                    break
+            if found:
+                break
+
+        if not found:
+            QMessageBox.information(self, "Поиск", f"Ничего не найдено: '{self.search_text}'")
+
+
+if name == "main":
+    app = QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())
+
+"Руководство пользователя модуля анализа заказов".
+
+Титульный лист (название, ФИО, группа).
+Назначение программы (анализ заказов: сортировка, фильтрация, поиск, статистика).
+Требования к ПО (Python 3, PyQt6, pymysql, MySQL сервер).
+Установка и запуск (как запустить exam_app.py).
+Описание интерфейса (скриншот главного окна).
+Инструкция по сортировке (выбрать поле, нажать "Сортировать").
+Инструкция по фильтрации по клиенту (выбрать клиента, нажать "Фильтровать").
+Инструкция по поиску с подсветкой (ввести текст, нажать "Найти").
+Отображение статистики (количество заказов и общая сумма).
+Заключение.
+
+
+
